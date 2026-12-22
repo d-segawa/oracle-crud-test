@@ -48,7 +48,7 @@ public class ExcelPrintService {
             }
             return count;
         } catch (CrudTestException e) {
-            log.error("Error occured print excel count data.", e);
+            log.error("Error occurred print excel count data.", e);
             throw new RuntimeException(e);
         }
     }
@@ -66,7 +66,7 @@ public class ExcelPrintService {
             }
 
         } catch (Exception e) {
-            log.error("Error occured print excel.", e);
+            log.error("Error occurred print excel.", e);
         }
     }
 

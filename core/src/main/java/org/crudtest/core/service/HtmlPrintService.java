@@ -56,7 +56,7 @@ public class HtmlPrintService {
                 }
             }
         } catch (Exception e) {
-            log.error("Error occured print html.", e);
+            log.error("Error occurred print html.", e);
         }
     }
 
@@ -70,7 +70,7 @@ public class HtmlPrintService {
             }
             return count;
         } catch (CrudTestException e) {
-            log.error("Error occured print html count data.", e);
+            log.error("Error occurred print html count data.", e);
             throw new RuntimeException(e);
         }
     }
