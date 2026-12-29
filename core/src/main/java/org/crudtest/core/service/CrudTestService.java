@@ -1,6 +1,7 @@
 package org.crudtest.core.service;
 
 import java.sql.SQLException;
+import java.sql.SQLSyntaxErrorException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -17,7 +18,7 @@ import org.crudtest.core.log.AppLogger;
 
 public class CrudTestService {
 
-    private static AppLogger log = AppLogger.getLogger(CrudTestService.class);
+    private static final AppLogger log = AppLogger.getLogger(CrudTestService.class);
 
     final OracleRepository oracleRepository;
 
@@ -27,15 +28,19 @@ public class CrudTestService {
 
     public static final String LOG_TABLE_NAME = ApplicationProperties.LOG_TABLE_NAME.getValue();
 
-    public static final String TRIGGER_PRIFIX = ApplicationProperties.TRIGGER_NAME_PRIFIX.getValue();
+    public static final String TRIGGER_PREFIX = ApplicationProperties.TRIGGER_NAME_PRIFIX.getValue();
 
     public static final String LOG_TABLE_SEQ_NAME = ApplicationProperties.LOG_SEQ_NAME.getValue();
 
     public static final String MANAGE_TABLE_NAME = ApplicationProperties.MANAGE_TABLE_NAME.getValue();
 
     public CrudTestService() {
-        this.oracleRepository = new OracleRepository();
-        this.oracleMetaDataCreator = new OracleMetaDataCreator();
+        this(new OracleRepository(), new OracleMetaDataCreator());
+    }
+
+    CrudTestService(OracleRepository oracleRepository, OracleMetaDataCreator oracleMetaDataCreator) {
+        this.oracleRepository = oracleRepository;
+        this.oracleMetaDataCreator = oracleMetaDataCreator;
     }
 
     public String create(String tableName) {
@@ -63,11 +68,11 @@ public class CrudTestService {
             }
 
             createTrigger(upperTableName);
-            String triggerName = TRIGGER_PRIFIX + upperTableName;
+            String triggerName = TRIGGER_PREFIX + upperTableName;
             oracleRepository.insertManageTable(triggerName);
 
         } catch (Exception e) {
-            log.error("Error occured create trigger.", e);
+            log.error("Error occurred create trigger.", e);
             return "エラーが発生しました。 : " + e.getMessage();
         }
 
@@ -77,10 +82,10 @@ public class CrudTestService {
     public List<String> selectCreatedTriggerTableName() {
         try {
             return oracleRepository.selectAllTriggerName(MANAGE_TABLE_NAME).stream().map(triggerName -> {
-                return triggerName.substring(TRIGGER_PRIFIX.length());
+                return triggerName.substring(TRIGGER_PREFIX.length());
             }).collect(Collectors.toList());
         } catch (Exception e) {
-            log.error("Error occured select all trigger.", e);
+            log.error("Error occurred select all trigger.", e);
             return new ArrayList<>();
         }
     }
@@ -92,7 +97,15 @@ public class CrudTestService {
         try {
             allTriggerNames = oracleRepository.selectAllTriggerName(MANAGE_TABLE_NAME);
         } catch (JdbcException e) {
-            log.error("Error occured select manage_table.", e);
+            if (e.getCause() instanceof SQLSyntaxErrorException) {
+                SQLSyntaxErrorException se = (SQLSyntaxErrorException)e.getCause();
+                if (942 == se.getErrorCode()){
+                    //ORA-00942: table or view does not existの場合は、初回実行を考慮して正常終了にする
+                    log.info(String.format("ORA-00942: table or view does not exist %s", MANAGE_TABLE_NAME));
+                    return "";// 正常終了
+                }
+            }
+            log.error("Error occurred select manage_table.", e);
             return e.getMessage();
         }
 
@@ -108,7 +121,7 @@ public class CrudTestService {
                         continue;
                     }
                 }
-                log.error("Error occrued drop trigger.", je);
+                log.error("Error occurred drop trigger.", je);
                 return je.getMessage();
             }
         }
@@ -116,7 +129,7 @@ public class CrudTestService {
         try {
             oracleRepository.executeDdl("TRUNCATE TABLE " + MANAGE_TABLE_NAME);
         } catch (JdbcException e) {
-            log.error("Error occured truncate manage_table.", e);
+            log.error("Error occurred truncate manage_table.", e);
             return e.getMessage();
         }
 
@@ -127,7 +140,7 @@ public class CrudTestService {
         try {
             oracleRepository.executeDdl("TRUNCATE TABLE " + LOG_TABLE_NAME);
         } catch (JdbcException e) {
-            log.error("Error occured truncate log table.", e);
+            log.error("Error occurred truncate log table.", e);
         }
     }
 
@@ -135,7 +148,7 @@ public class CrudTestService {
         try {
             return oracleRepository.existsTable(LOG_TABLE_NAME);
         } catch (JdbcException e) {
-            log.error("Error occured exists table", e);
+            log.error("Error occurred exists table", e);
             return false;
         }
     }
@@ -144,7 +157,7 @@ public class CrudTestService {
         try {
             return oracleRepository.existsTable(MANAGE_TABLE_NAME);
         } catch (JdbcException e) {
-            log.error("Error occured exists table", e);
+            log.error("Error occurred exists table", e);
             return false;
         }
     }
@@ -155,7 +168,7 @@ public class CrudTestService {
             dropLogTable();
             dropMangageTable();
         } catch (JdbcException e) {
-            log.error("Error occured drop db object", e);
+            log.error("Error occurred drop db object", e);
         }
     }
 
@@ -163,7 +176,7 @@ public class CrudTestService {
         try {
             return oracleRepository.deleteLog(LOG_TABLE_NAME, tableName);
         } catch (JdbcException e) {
-            log.error("Error occured drop db object", e);
+            log.error("Error occurred drop db object", e);
             throw new RuntimeException(e);
         }
     }
@@ -173,7 +186,7 @@ public class CrudTestService {
         MetaTableInfo metaTableInfo = DataBaseAssessor.getMetaData(
                 oracleMetaDataCreator.create(SCHEMA, tableName));
 
-        String triggerName = TRIGGER_PRIFIX + tableName;
+        String triggerName = TRIGGER_PREFIX + tableName;
 
         OracleTriggerCreator oracleTriggerCreator = new OracleTriggerCreator(triggerName,
                 LOG_TABLE_NAME);

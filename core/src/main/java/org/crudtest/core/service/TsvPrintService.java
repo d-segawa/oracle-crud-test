@@ -40,7 +40,7 @@ public class TsvPrintService {
             IOUtil.writeFile(filePath, tsvList);
 
         } catch (Exception e) {
-            log.error("Error occured print tsv.", e);
+            log.error("Error occurred print tsv.", e);
         }
     }
 
