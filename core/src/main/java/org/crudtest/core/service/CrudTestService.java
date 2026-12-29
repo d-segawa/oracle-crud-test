@@ -35,8 +35,12 @@ public class CrudTestService {
     public static final String MANAGE_TABLE_NAME = ApplicationProperties.MANAGE_TABLE_NAME.getValue();
 
     public CrudTestService() {
-        this.oracleRepository = new OracleRepository();
-        this.oracleMetaDataCreator = new OracleMetaDataCreator();
+        this(new OracleRepository(), new OracleMetaDataCreator());
+    }
+
+    CrudTestService(OracleRepository oracleRepository, OracleMetaDataCreator oracleMetaDataCreator) {
+        this.oracleRepository = oracleRepository;
+        this.oracleMetaDataCreator = oracleMetaDataCreator;
     }
 
     public String create(String tableName) {
