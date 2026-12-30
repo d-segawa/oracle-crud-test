@@ -37,18 +37,18 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class CrudTestServiceScenarioTest {
 
-    private static final String TABLE_NAME = "SAMPLEPAY_RES_T";
+    private static final String TABLE_NAME = "SAMPLE_RES_T";
     private static final String TRIGGER_NAME = CrudTestService.TRIGGER_PREFIX + TABLE_NAME;
     private static final int THREAD_COUNT = 3;
     private static final int ROWS_PER_THREAD = 5;
 
-    private static final String INSERT_SQL = "INSERT INTO SAMPLEPAY_RES_T "
-            + "(SPS_SAMPLEPAY_SEQ, MEMO_1, MEMO_2, MEMO_3, MEMO_4, INSERT_DATE, UPDATE_DATE, VERSION_NO) "
+    private static final String INSERT_SQL = "INSERT INTO SAMPLE_RES_T "
+            + "(S_SAMPLE_SEQ, MEMO_1, MEMO_2, MEMO_3, MEMO_4, INSERT_DATE, UPDATE_DATE, VERSION_NO) "
             + "VALUES (?, ?, ?, ?, ?, SYSDATE, SYSDATE, 1)";
-    private static final String UPDATE_SQL = "UPDATE SAMPLEPAY_RES_T "
+    private static final String UPDATE_SQL = "UPDATE SAMPLE_RES_T "
             + "SET MEMO_1 = ?, UPDATE_DATE = SYSDATE, VERSION_NO = VERSION_NO + 1 "
-            + "WHERE SPS_SAMPLEPAY_SEQ = ?";
-    private static final String DELETE_SQL = "DELETE FROM SAMPLEPAY_RES_T WHERE SPS_SAMPLEPAY_SEQ = ?";
+            + "WHERE S_SAMPLE_SEQ = ?";
+    private static final String DELETE_SQL = "DELETE FROM SAMPLE_RES_T WHERE S_SAMPLE_SEQ = ?";
 
     private CrudTestService service;
     private ExcelPrintService excelService;
@@ -63,7 +63,7 @@ public class CrudTestServiceScenarioTest {
     void case1() throws Exception {
         /*
          前提
-         SAMPLEPAY_RES_Tのテーブル構成は、task/CREATE_SAMPLEPAY_RES_T.sqlを参照
+         SAMPLE_RES_Tのテーブル構成は、task/CREATE_SAMPLE_RES_T.sqlを参照
          testスキーマには既にテーブル作成済み
         */
         service.create(TABLE_NAME);
@@ -168,7 +168,7 @@ public class CrudTestServiceScenarioTest {
     }
 
     /**
-     * SAMPLEPAY_RES_Tに対して、3スレッドで5件ずつINSERT, UPDATE, DELETEを実行する。
+     * SAMPLE_RES_Tに対して、3スレッドで5件ずつINSERT, UPDATE, DELETEを実行する。
      * UPDATE同士が同時に実行されるように、全スレッドのINSERT完了後にUPDATE、UPDATE完了後にDELETEを開始する。
      *
      * @return 今回登録したデータの主キーの末尾に付けた値
@@ -216,7 +216,7 @@ public class CrudTestServiceScenarioTest {
                 // startBarrierで各スレッドが揃うまで10秒待つ
                 startBarrier.await(10, TimeUnit.SECONDS);
                 for (int row = 1; row <= ROWS_PER_THREAD; row++) {
-                    // SPS_SAMPLEPAY_SEQはVARCHAR2(14)
+                    // S_SAMPLE_SEQはVARCHAR2(14)
                     // runIdを元にしてkeyを作成して、ラムダに渡している
                     String key = createKey(threadNo, row, runId);
                     String label = createLabel(threadNo, row);
@@ -337,7 +337,7 @@ public class CrudTestServiceScenarioTest {
     private static Map<String, String> expectedData(String key, String memo1, String insertDate, String updateDate,
             String versionNo) {
         Map<String, String> data = new LinkedHashMap<>();
-        data.put("SPS_SAMPLEPAY_SEQ", key);
+        data.put("S_SAMPLE_SEQ", key);
         data.put("MEMO_1", memo1);
         data.put("MEMO_2", "MEMO_2");
         data.put("MEMO_3", "MEMO_3");
@@ -405,7 +405,7 @@ public class CrudTestServiceScenarioTest {
         }
 
         String key() {
-            return data.get("SPS_SAMPLEPAY_SEQ");
+            return data.get("S_SAMPLE_SEQ");
         }
     }
 

@@ -21,15 +21,15 @@ import org.junit.jupiter.api.Test;
  */
 class OracleTriggerCreatorTest {
 
-    private static final String EXPECTED_SQL = "/after_XX_SAMPLEPAY_RES_T_trigger.sql";
+    private static final String EXPECTED_SQL = "/after_XX_SAMPLE_RES_T_trigger.sql";
 
-    private final OracleTriggerCreator creator = new OracleTriggerCreator("XX_SAMPLEPAY_RES_T", "XXX_CRUD_LOG_T");
+    private final OracleTriggerCreator creator = new OracleTriggerCreator("XX_SAMPLE_RES_T", "XXX_CRUD_LOG_T");
 
     @Test
-    @DisplayName("SAMPLEPAY_RES_Tの列定義から、期待するトリガーのDDLを生成する")
+    @DisplayName("SAMPLE_RES_Tの列定義から、期待するトリガーのDDLを生成する")
     void createsExpectedTrigger() throws Exception {
         MetaTableInfo tableInfo = tableInfo(
-                column("SPS_SAMPLEPAY_SEQ", Types.VARCHAR),
+                column("S_SAMPLE_SEQ", Types.VARCHAR),
                 column("MEMO_1", Types.VARCHAR),
                 column("MEMO_2", Types.VARCHAR),
                 column("MEMO_3", Types.VARCHAR),
@@ -64,7 +64,7 @@ class OracleTriggerCreatorTest {
 
     private static MetaTableInfo tableInfo(ColumnInfo... columns) {
         MetaTableInfo tableInfo = new MetaTableInfo();
-        tableInfo.setTableName("SAMPLEPAY_RES_T");
+        tableInfo.setTableName("SAMPLE_RES_T");
         tableInfo.setColumnList(Arrays.asList(columns));
         return tableInfo;
     }
