@@ -1,6 +1,8 @@
 package org.crudtest.core.service.logic;
 
 import java.sql.Types;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.crudtest.core.properties.ApplicationProperties;
 import org.crudtest.core.service.bean.MetaTableInfo;
@@ -8,35 +10,87 @@ import org.crudtest.core.service.bean.MetaTableInfo.ColumnInfo;
 
 public class OracleTriggerCreator {
 
-    private static final String HEADER = "CREATE OR REPLACE TRIGGER %1$s"
-    		+ " AFTER INSERT OR UPDATE OR DELETE ON %2$s FOR EACH ROW DECLARE ref_id CHAR(17);";
+    private static final String LS = System.lineSeparator();
 
-    private static final String INSERT_SQL = "ref_id := TO_CHAR(SYSDATE, 'YYYYMMDDHH24MISS') || TO_CHAR(%2$s.NEXTVAL, 'FM000'); "
-    		+ "INSERT INTO %1$s (ID,TABLE_NAME,CRUD_TYPE,HISTORY_TYPE,DATA,INSERT_DATE,RECODE_TYPE,REFELENCE_ID)"
-    		+ " VALUES (ref_id, "
-    		+ "'%3$s', '%4$s','%5$s', %6$s, SYSDATE, '0', ref_id);";
+    private static final String HEADER = String.join(LS,
+            "CREATE OR REPLACE TRIGGER %1$s",
+            "AFTER INSERT OR UPDATE OR DELETE ON %2$s",
+            "FOR EACH ROW",
+            "DECLARE",
+            "  ref_id CHAR(17);",
+            "  v_data CLOB;",
+            "",
+            "  -- 値を Base64 化して v_data に「項目名:値」を追記する",
+            "  -- PL/SQL 内で評価するため RAW/VARCHAR2 は 32767 バイトまで扱える",
+            "  -- （SQL 文中で評価すると RAW 2000 バイト上限で 4000 バイト項目がエラーになる）",
+            "  PROCEDURE add_item(p_name IN VARCHAR2, p_value IN VARCHAR2) IS",
+            "    v_enc VARCHAR2(32767);",
+            "  BEGIN",
+            "    v_enc := UTL_RAW.CAST_TO_VARCHAR2(",
+            "               UTL_ENCODE.BASE64_ENCODE(",
+            "                 UTL_I18N.STRING_TO_RAW(NVL(p_value, '<NULL>'))));",
+            "    IF v_data IS NULL THEN",
+            "      v_data := TO_CLOB(p_name || ':') || v_enc;",
+            "    ELSE",
+            "      v_data := v_data || TO_CLOB(',' || p_name || ':') || v_enc;",
+            "    END IF;",
+            "  END add_item;",
+            "");
 
-    private static final String INSERT_NEW_SQL =
-    		 "INSERT INTO %1$s (ID,TABLE_NAME,CRUD_TYPE,HISTORY_TYPE,DATA,INSERT_DATE,RECODE_TYPE,REFELENCE_ID)"
-    		+ " VALUES (TO_CHAR(SYSDATE, 'YYYYMMDDHH24MISS') || TO_CHAR(%2$s.NEXTVAL, 'FM000'), "
-    		+ "'%3$s', '%4$s','%5$s', %6$s, SYSDATE, '0', ref_id);";
+    private static final String NEW_ID = "TO_CHAR(SYSDATE, 'YYYYMMDDHH24MISS') || TO_CHAR(%1$s.NEXTVAL, 'FM000')";
 
-    private static final String INSERT_ERROR_SQL = "ref_id := TO_CHAR(SYSDATE, 'YYYYMMDDHH24MISS') || TO_CHAR(%2$s.NEXTVAL, 'FM000'); "
-    		+ "INSERT INTO %1$s "
-    		+ "(ID,TABLE_NAME,CRUD_TYPE,HISTORY_TYPE,DATA,INSERT_DATE,RECODE_TYPE,ERROR_INFO,REFELENCE_ID)"
-    		+ " VALUES (ref_id, "
-    		+ "'%3$s', '%4$s','%5$s', '%6$s', SYSDATE, '1',%7$s, ref_id);";
+    private static final String SET_REF_ID = "    ref_id := %1$s;";
 
-    private static final String EXCEPTION = " EXCEPTION WHEN OTHERS THEN ";
+    private static final String INSERT_SQL = String.join(LS,
+            "    v_data := NULL;",
+            "%6$s",
+            "",
+            "    INSERT INTO %1$s",
+            "      (ID, TABLE_NAME, CRUD_TYPE, HISTORY_TYPE, DATA, INSERT_DATE, RECODE_TYPE, REFELENCE_ID)",
+            "    VALUES",
+            "      (%2$s, '%3$s', '%4$s', '%5$s', v_data, SYSDATE, '0', ref_id);");
 
-    private static final String INSERT_VALUES = "TO_CLOB( '%1$s:' ) || "
-    		+ "UTL_RAW.CAST_TO_VARCHAR2(UTL_ENCODE.BASE64_ENCODE(UTL_I18N.STRING_TO_RAW(NVL(%2$s, '<NULL>'))))";
+    private static final String INSERT_ERROR_SQL = String.join(LS,
+            "    INSERT INTO %1$s",
+            "      (ID, TABLE_NAME, CRUD_TYPE, HISTORY_TYPE, DATA, INSERT_DATE, RECODE_TYPE, ERROR_INFO, REFELENCE_ID)",
+            "    VALUES",
+            "      (ref_id, '%2$s', '******', '***', '******', SYSDATE, '1', DBMS_UTILITY.FORMAT_ERROR_STACK, ref_id);");
 
-    private static final String INSERTING = " IF INSERTING THEN %1$s END IF;";
+    private static final String EXCEPTION = String.join(LS,
+            "EXCEPTION",
+            "  WHEN OTHERS THEN",
+            "%1$s",
+            "%2$s");
 
-    private static final String UPDATING = " IF UPDATING THEN %1$s %2$s END IF;";
+    private static final String ADD_ITEM = "    add_item('%1$s', %2$s);";
 
-    private static final String DELETING = " IF DELETING THEN %1$s END IF;";
+    private static final String INSERTING = String.join(LS,
+            "  IF INSERTING THEN",
+            "%1$s",
+            "",
+            "%2$s",
+            "  END IF;",
+            "");
+
+    private static final String UPDATING = String.join(LS,
+            "  IF UPDATING THEN",
+            "%1$s",
+            "",
+            "    -- 更新前（OLD）",
+            "%2$s",
+            "",
+            "    -- 更新後（NEW）",
+            "%3$s",
+            "  END IF;",
+            "");
+
+    private static final String DELETING = String.join(LS,
+            "  IF DELETING THEN",
+            "%1$s",
+            "",
+            "%2$s",
+            "  END IF;",
+            "");
 
     final String triggerName;
 
@@ -49,23 +103,14 @@ public class OracleTriggerCreator {
 
     public String create(MetaTableInfo tableInfo) {
         validate(tableInfo);
-        String ls = System.lineSeparator();
-        
-        StringBuilder sb = new StringBuilder();
-        sb.append(createHeader(tableInfo.getTableName(), triggerName));
-        sb.append(ls);
-        sb.append(" BEGIN ");
-        sb.append(ls);
-        sb.append(createInserting(tableInfo));
-        sb.append(ls);
-        sb.append(createUpdating(tableInfo));
-        sb.append(ls);
-        sb.append(createDeleting(tableInfo));
-        sb.append(ls);
-        sb.append(createException(tableInfo));
-        sb.append(ls);
-        sb.append(" END;");
-        return sb.toString();
+        return String.join(LS,
+                createHeader(tableInfo.getTableName(), triggerName),
+                "BEGIN",
+                createInserting(tableInfo),
+                createUpdating(tableInfo),
+                createDeleting(tableInfo),
+                createException(tableInfo),
+                "END;");
     }
 
     void validate(MetaTableInfo tableInfo) {
@@ -79,76 +124,51 @@ public class OracleTriggerCreator {
     }
 
     String createInserting(MetaTableInfo tableInfo) {
-        String insertValues = createNewInsertValues(tableInfo);
-        String insertSql = String.format(INSERT_SQL, logTableName, ApplicationProperties.LOG_SEQ_NAME.getValue(),
-                tableInfo.getTableName(), "INSERT", "NEW",
-                insertValues);
-        return String.format(INSERTING, insertSql);
+        return String.format(INSERTING, createSetRefId(),
+                createInsertSql(tableInfo, "ref_id", "INSERT", "NEW", createNewInsertValues(tableInfo)));
     }
 
     String createUpdating(MetaTableInfo tableInfo) {
-        String insertOldValues = createOldInsertValues(tableInfo);
-        String insertNewValues = createNewInsertValues(tableInfo);
-        String insertOldValueSql = String.format(INSERT_SQL, logTableName,
-                ApplicationProperties.LOG_SEQ_NAME.getValue(),
-                tableInfo.getTableName(), "UPDATE", "OLD",
-                insertOldValues);
-		String insertNewValueSql = String.format(INSERT_NEW_SQL, logTableName,
-				ApplicationProperties.LOG_SEQ_NAME.getValue(),
-				tableInfo.getTableName(), "UPDATE", "NEW",
-				insertNewValues);
-
-        return String.format(UPDATING, insertOldValueSql, insertNewValueSql);
+        return String.format(UPDATING, createSetRefId(),
+                createInsertSql(tableInfo, "ref_id", "UPDATE", "OLD", createOldInsertValues(tableInfo)),
+                createInsertSql(tableInfo, createNewId(), "UPDATE", "NEW", createNewInsertValues(tableInfo)));
     }
 
     String createDeleting(MetaTableInfo tableInfo) {
-        String insertOldValues = createOldInsertValues(tableInfo);
-        String insertOldValueSql = String.format(INSERT_SQL, logTableName,
-                ApplicationProperties.LOG_SEQ_NAME.getValue(),
-                tableInfo.getTableName(), "DELETE", "OLD",
-                insertOldValues);
-
-        return String.format(DELETING, insertOldValueSql);
+        return String.format(DELETING, createSetRefId(),
+                createInsertSql(tableInfo, "ref_id", "DELETE", "OLD", createOldInsertValues(tableInfo)));
     }
 
     String createException(MetaTableInfo tableInfo) {
-        String insertErrorSql = String.format(INSERT_ERROR_SQL, logTableName,
-                ApplicationProperties.LOG_SEQ_NAME.getValue(),
-                tableInfo.getTableName(), "******", "***",
-                "******","DBMS_UTILITY.FORMAT_ERROR_STACK");
-
-        return EXCEPTION + insertErrorSql;
+        return String.format(EXCEPTION, createSetRefId(),
+                String.format(INSERT_ERROR_SQL, logTableName, tableInfo.getTableName()));
     }
 
+    private String createInsertSql(MetaTableInfo tableInfo, String id, String crudType, String historyType,
+            String addItems) {
+        return String.format(INSERT_SQL, logTableName, id, tableInfo.getTableName(), crudType, historyType, addItems);
+    }
+
+    private String createNewId() {
+        return String.format(NEW_ID, ApplicationProperties.LOG_SEQ_NAME.getValue());
+    }
+
+    private String createSetRefId() {
+        return String.format(SET_REF_ID, createNewId());
+    }
 
     String createNewInsertValues(MetaTableInfo ti) {
-    	
-    	String ls = System.lineSeparator();
-        StringBuilder statement = ti.getColumnList().stream().collect(() -> new StringBuilder(), (sb, column) -> {
-            if (sb.length() > 0) {
-                sb.append(" ||','|| ");
-                sb.append(ls);
-            }
-            sb.append(String.format(INSERT_VALUES, column.getColumnName(), createNewValue(column)));
-        }, (sb1, sb2) -> {
-            sb1.append(sb2);
-        });
-        return statement.toString();
+        return createAddItems(ti, this::createNewValue);
     }
 
     String createOldInsertValues(MetaTableInfo ti) {
+        return createAddItems(ti, this::createOldValue);
+    }
 
-    	String ls = System.lineSeparator();
-        StringBuilder statement = ti.getColumnList().stream().collect(() -> new StringBuilder(), (sb, column) -> {
-            if (sb.length() > 0) {
-                sb.append(" ||','|| ");
-                sb.append(ls);
-            }
-            sb.append(String.format(INSERT_VALUES, column.getColumnName(), createOldValue(column)));
-        }, (sb1, sb2) -> {
-            sb1.append(sb2);
-        });
-        return statement.toString();
+    private String createAddItems(MetaTableInfo ti, Function<ColumnInfo, String> toValue) {
+        return ti.getColumnList().stream()
+                .map(column -> String.format(ADD_ITEM, column.getColumnName(), toValue.apply(column)))
+                .collect(Collectors.joining(LS));
     }
 
     String createNewValue(ColumnInfo column) {
@@ -161,7 +181,7 @@ public class OracleTriggerCreator {
             break;
 
         case Types.TIMESTAMP:
-            sb.append("TO_CHAR(:NEW.").append(column.getColumnName()).append(",'YYYY/MM/DD HH24:MI:SS')");
+            sb.append("TO_CHAR(:NEW.").append(column.getColumnName()).append(", 'YYYY/MM/DD HH24:MI:SS')");
             break;
 
         default:
@@ -181,7 +201,7 @@ public class OracleTriggerCreator {
             break;
 
         case Types.TIMESTAMP:
-            sb.append("TO_CHAR(:OLD.").append(column.getColumnName()).append(",'YYYY/MM/DD HH24:MI:SS')");
+            sb.append("TO_CHAR(:OLD.").append(column.getColumnName()).append(", 'YYYY/MM/DD HH24:MI:SS')");
             break;
 
         default:
