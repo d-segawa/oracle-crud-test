@@ -17,6 +17,7 @@ import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -88,6 +89,78 @@ public class CrudTestServiceScenarioTest {
         // 全てdropする
         service.dropAllTrigger();
         service.dropObject();
+    }
+
+    /**
+     * VARCHAR2(4000)の全項目に4000バイトの値を入れても、ORA-01489などのエラーにならず、値が欠けずに記録されること
+     */
+    @Test
+    void case2_maxLengthValues() throws Exception {
+        assertThat(service.create(TABLE_NAME)).isEmpty();
+        try {
+            // 以前の実行のエラーログが残っていても影響を受けないように、増えていないことを確認する
+            int errorLogsBefore = countErrorLogs();
+            String runId = DateTimeFormatter.ofPattern("ddHHmmss").format(LocalDateTime.now());
+            String key = "MAX-" + runId;
+            String memo1 = repeat("a", 4000);
+            // UTF-8で3バイトの文字 1333文字 + 1バイトの文字 1文字 = 4000バイト
+            String memo2 = repeat("あ", 1333) + "b";
+            String memo3 = repeat("c", 4000);
+            String memo4 = repeat("d", 4000);
+            String updatedMemo1 = repeat("z", 4000);
+
+            assertThat(DataBaseAssessor.executeUpdate(INSERT_SQL, ps -> {
+                ps.setString(1, key);
+                ps.setString(2, memo1);
+                ps.setString(3, memo2);
+                ps.setString(4, memo3);
+                ps.setString(5, memo4);
+            })).isEqualTo(1);
+            assertThat(DataBaseAssessor.executeUpdate(UPDATE_SQL, ps -> {
+                ps.setString(1, updatedMemo1);
+                ps.setString(2, key);
+            })).isEqualTo(1);
+            assertThat(DataBaseAssessor.executeUpdate(DELETE_SQL, ps -> ps.setString(1, key))).isEqualTo(1);
+
+            //  Excelファイルを出力(case1のファイルと重複しない名前にする)
+            Path filePath = Paths.get("./", String.format("%s_%s.xlsx", "CRUD_MAX", formattedSysDate()));
+            excelService.printMultiTable(Collections.singletonList(TABLE_NAME), filePath);
+
+            // トリガー内のエラーはDMLの例外にならず、RECODE_TYPE='1'のログとして記録される
+            assertThat(countErrorLogs()).as("エラーログの件数").isEqualTo(errorLogsBefore);
+
+            // 出力されたExcelに、値が欠けずに記録されていることを検証する
+            assertThat(filePath).exists();
+            List<ExcelColumn> columns = readExcel(filePath);
+            assertExcelMemos(columns, runId, key, "INSERT", "NEW", memo1, memo2, memo3, memo4);
+            assertExcelMemos(columns, runId, key, "UPDATE", "OLD", memo1, memo2, memo3, memo4);
+            assertExcelMemos(columns, runId, key, "UPDATE", "NEW", updatedMemo1, memo2, memo3, memo4);
+            assertExcelMemos(columns, runId, key, "DELETE", "OLD", updatedMemo1, memo2, memo3, memo4);
+        } finally {
+            service.dropAllTrigger();
+            service.dropObject();
+        }
+    }
+
+    /** Excelに指定した主キーの列が1件だけあり、MEMO_1〜4が期待値と一致することを検証する */
+    private static void assertExcelMemos(List<ExcelColumn> columns, String runId, String key, String crudType,
+            String historyType, String... memos) {
+        Map<String, ExcelColumn> found = findColumns(columns, crudType, historyType, runId);
+        assertThat(found.keySet()).as("%s %s", crudType, historyType).containsExactly(key);
+        for (int i = 0; i < memos.length; i++) {
+            String column = "MEMO_" + (i + 1);
+            assertThat(found.get(key).data.get(column)).as("%s %s %s", crudType, historyType, column)
+                    .isEqualTo(memos[i]);
+        }
+    }
+
+    private int countErrorLogs() throws Exception {
+        return count("SELECT COUNT(*) FROM " + CrudTestService.LOG_TABLE_NAME
+                + " WHERE TABLE_NAME = ? AND RECODE_TYPE = '1'", TABLE_NAME);
+    }
+
+    private static String repeat(String value, int count) {
+        return String.join("", Collections.nCopies(count, value));
     }
 
     String formattedSysDate() {
