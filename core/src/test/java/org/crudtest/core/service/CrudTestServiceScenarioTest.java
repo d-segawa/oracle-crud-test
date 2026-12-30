@@ -1,8 +1,14 @@
 package org.crudtest.core.service;
 
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.crudtest.core.repository.DataBaseAssessor;
 import org.crudtest.core.repository.OracleRepository;
+import org.crudtest.core.service.logic.DDL;
 import org.crudtest.core.service.logic.OracleMetaDataCreator;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -11,13 +17,16 @@ import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -28,6 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class CrudTestServiceScenarioTest {
 
     private static final String TABLE_NAME = "SAMPLEPAY_RES_T";
+    private static final String TRIGGER_NAME = CrudTestService.TRIGGER_PREFIX + TABLE_NAME;
     private static final int THREAD_COUNT = 3;
     private static final int ROWS_PER_THREAD = 5;
 
@@ -56,17 +66,12 @@ public class CrudTestServiceScenarioTest {
          testスキーマには既にテーブル作成済み
         */
         service.create(TABLE_NAME);
-        /* TODO 1
-         ここでcreateメソッドで作成される想定のOracleオブジェクト一式が
-         作成されていることを実際にDatabaseに接続して確認する
-         DataBaseAssessorクラスを使用してDataBaseに接続する
-        */
+        // createメソッドで作成される想定のOracleオブジェクト一式が作成されていることを確認する
+        assertOracleObjectsCreated();
         /*
-          Oracleオブジェクトが作成されていることが確認できたら、実際にデータを登録してトリガーの動作を確認する
-          複数スレッドで同時にUPDATEした場合に、NEWとOLDが隣り合ってExcelに出力されることを確認したいので以下の条件で登録する
           3スレッドで5件ずつ、INSERT, UPDATE, DELETEを実行する
         */
-        multithreadPrepairDB();
+        String runId = multithreadPrepairDB();
 
         //  Excelファイルを出力
         List<String> tableList = new ArrayList<>();
@@ -76,13 +81,13 @@ public class CrudTestServiceScenarioTest {
         Path filePath = Paths.get("./", fileName);
 
         excelService.printMultiTable(tableList, filePath);
-        /* TODO 3
-           出力されたExcelが正しいことを検証する
-           insert ,update, deleteの件数が正しいこと
-           updateはoldとnewが隣り合って出力されていること
-           insertとupdateのデータの内容が正しいこと
-        * */
 
+        // 出力されたExcelが正しいことを検証する
+        assertExcel(filePath, runId);
+
+        // 全てdropする
+        service.dropAllTrigger();
+        service.dropObject();
     }
 
     String formattedSysDate() {
@@ -92,8 +97,10 @@ public class CrudTestServiceScenarioTest {
     /**
      * SAMPLEPAY_RES_Tに対して、3スレッドで5件ずつINSERT, UPDATE, DELETEを実行する。
      * UPDATE同士が同時に実行されるように、全スレッドのINSERT完了後にUPDATE、UPDATE完了後にDELETEを開始する。
+     *
+     * @return 今回登録したデータの主キーの末尾に付けた値
      */
-    void multithreadPrepairDB() throws Exception {
+    String multithreadPrepairDB() throws Exception {
         // 前回の実行が途中で失敗してデータが残っていても、主キーが重複しないようにする
         String runId = DateTimeFormatter.ofPattern("ddHHmmss").format(LocalDateTime.now());
 
@@ -119,6 +126,7 @@ public class CrudTestServiceScenarioTest {
         } finally {
             executor.shutdownNow();
         }
+        return runId;
     }
 
     /**
@@ -137,8 +145,8 @@ public class CrudTestServiceScenarioTest {
                 for (int row = 1; row <= ROWS_PER_THREAD; row++) {
                     // SPS_SAMPLEPAY_SEQはVARCHAR2(14)
                     // runIdを元にしてkeyを作成して、ラムダに渡している
-                    String key = String.format("T%d-%02d-%s", threadNo, row, runId);
-                    String label = String.format("thread%d row%d", threadNo, row);
+                    String key = createKey(threadNo, row, runId);
+                    String label = createLabel(threadNo, row);
                     assertThat(operation.execute(key, label)).as(key).isEqualTo(1);
                 }
                 return null;
@@ -148,6 +156,183 @@ public class CrudTestServiceScenarioTest {
         for (Future<Void> future : executor.invokeAll(tasks)) {
             // スレッド内で発生した例外をテストの失敗として伝播させる
             future.get();
+        }
+    }
+
+    private static String createKey(int threadNo, int row, String runId) {
+        return String.format("T%d-%02d-%s", threadNo, row, runId);
+    }
+
+    private static String createLabel(int threadNo, int row) {
+        return String.format("thread%d row%d", threadNo, row);
+    }
+
+    private void assertOracleObjectsCreated() throws Exception {
+        String logTable = CrudTestService.LOG_TABLE_NAME;
+        String manageTable = CrudTestService.MANAGE_TABLE_NAME;
+
+        assertObjectValid("SEQUENCE", CrudTestService.LOG_TABLE_SEQ_NAME);
+        assertObjectValid("TABLE", logTable);
+        assertObjectValid("INDEX", logTable + "_PK");
+        assertObjectValid("INDEX", logTable + "_IND");
+        assertObjectValid("TABLE", manageTable);
+        assertObjectValid("INDEX", manageTable + "_PK");
+        // コンパイルエラーのトリガーはSTATUSがINVALIDになる
+        assertObjectValid("TRIGGER", TRIGGER_NAME);
+
+        int enabledTriggers = count("SELECT COUNT(*) FROM USER_TRIGGERS "
+                + "WHERE TRIGGER_NAME = ? AND TABLE_NAME = ? AND STATUS = 'ENABLED'", TRIGGER_NAME, TABLE_NAME);
+        assertThat(enabledTriggers).as("有効なトリガー %s", TRIGGER_NAME).isEqualTo(1);
+
+        int managedTriggers = count("SELECT COUNT(*) FROM " + manageTable + " WHERE TRIGGER_NAME = ?", TRIGGER_NAME);
+        assertThat(managedTriggers).as("管理テーブルに登録されたトリガー %s", TRIGGER_NAME).isEqualTo(1);
+    }
+
+    private void assertObjectValid(String type, String name) throws Exception {
+        int count = count("SELECT COUNT(*) FROM USER_OBJECTS "
+                + "WHERE OBJECT_TYPE = ? AND OBJECT_NAME = ? AND STATUS = 'VALID'", type, name);
+        assertThat(count).as("%s %s", type, name).isEqualTo(1);
+    }
+
+    private int count(String sql, String... params) throws Exception {
+        return DataBaseAssessor.<Integer>execute(sql, ps -> {
+            for (int i = 0; i < params.length; i++) {
+                ps.setString(i + 1, params[i]);
+            }
+        }, rs -> {
+            rs.next();
+            return rs.getInt(1);
+        });
+    }
+
+    /**
+     * Excelの内容を検証する。
+     * 以前の実行のログが残っていても影響を受けないように、主キーの末尾がrunIdの列だけを対象にする。
+     */
+    private void assertExcel(Path filePath, String runId) throws Exception {
+        // printMultiTableは例外をログに出力するだけなので、ファイルが作成されたことを先に確認する
+        assertThat(filePath).exists();
+        List<ExcelColumn> columns = readExcel(filePath);
+
+        Map<String, ExcelColumn> inserts = findColumns(columns, "INSERT", "NEW", runId);
+        Map<String, ExcelColumn> updateOlds = findColumns(columns, "UPDATE", "OLD", runId);
+        Map<String, ExcelColumn> updateNews = findColumns(columns, "UPDATE", "NEW", runId);
+        Map<String, ExcelColumn> deletes = findColumns(columns, "DELETE", "OLD", runId);
+
+        // INSERT, UPDATE, DELETEの件数が正しいこと
+        List<String> expectedKeys = new ArrayList<>();
+        for (int t = 1; t <= THREAD_COUNT; t++) {
+            for (int row = 1; row <= ROWS_PER_THREAD; row++) {
+                expectedKeys.add(createKey(t, row, runId));
+            }
+        }
+        assertThat(inserts.keySet()).as("INSERT").containsExactlyInAnyOrderElementsOf(expectedKeys);
+        assertThat(updateOlds.keySet()).as("UPDATE OLD").containsExactlyInAnyOrderElementsOf(expectedKeys);
+        assertThat(updateNews.keySet()).as("UPDATE NEW").containsExactlyInAnyOrderElementsOf(expectedKeys);
+        assertThat(deletes.keySet()).as("DELETE").containsExactlyInAnyOrderElementsOf(expectedKeys);
+
+        for (int t = 1; t <= THREAD_COUNT; t++) {
+            for (int row = 1; row <= ROWS_PER_THREAD; row++) {
+                String key = createKey(t, row, runId);
+                String label = createLabel(t, row);
+                ExcelColumn insert = inserts.get(key);
+                ExcelColumn updateOld = updateOlds.get(key);
+                ExcelColumn updateNew = updateNews.get(key);
+
+                // UPDATEはOLDのすぐ右の列に、同じ行のNEWが出力されていること
+                assertThat(updateNew.index).as("%s UPDATE NEWの列位置", key).isEqualTo(updateOld.index + 1);
+
+                // INSERTのデータの内容が正しいこと
+                String insertDate = insert.data.get("INSERT_DATE");
+                assertThat(insertDate).as("%s INSERT_DATE", key)
+                        .matches("\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2}");
+                assertThat(insert.data).as("%s INSERT", key)
+                        .isEqualTo(expectedData(key, label + " INSERT", insertDate, insertDate, "1"));
+
+                // UPDATEのデータの内容が正しいこと(OLDはINSERTした内容と一致する)
+                assertThat(updateOld.data).as("%s UPDATE OLD", key).isEqualTo(insert.data);
+                String updateDate = updateNew.data.get("UPDATE_DATE");
+                assertThat(updateDate).as("%s UPDATE_DATE", key)
+                        .matches("\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2}")
+                        .isGreaterThanOrEqualTo(insertDate);
+                assertThat(updateNew.data).as("%s UPDATE NEW", key)
+                        .isEqualTo(expectedData(key, label + " UPDATE", insertDate, updateDate, "2"));
+            }
+        }
+    }
+
+    private static Map<String, String> expectedData(String key, String memo1, String insertDate, String updateDate,
+            String versionNo) {
+        Map<String, String> data = new LinkedHashMap<>();
+        data.put("SPS_SAMPLEPAY_SEQ", key);
+        data.put("MEMO_1", memo1);
+        data.put("MEMO_2", "MEMO_2");
+        data.put("MEMO_3", "MEMO_3");
+        data.put("MEMO_4", "MEMO_4");
+        data.put("INSERT_DATE", insertDate);
+        data.put("UPDATE_DATE", updateDate);
+        data.put("VERSION_NO", versionNo);
+        return data;
+    }
+
+    /** 条件に一致する列を、主キーをキーにしたMapで返す。同じ主キーの列が複数あれば例外になる */
+    private static Map<String, ExcelColumn> findColumns(List<ExcelColumn> columns, String crudType,
+            String historyType, String runId) {
+        return columns.stream()
+                .filter(c -> crudType.equals(c.crudType) && historyType.equals(c.historyType))
+                .filter(c -> c.key().endsWith("-" + runId))
+                .collect(Collectors.toMap(ExcelColumn::key, c -> c));
+    }
+
+    /**
+     * Excelを読み込む。1行目:テーブル名、2行目:CRUD種別、3行目:OLD/NEW、4行目以降:データ(A列は項目名)
+     */
+    private static List<ExcelColumn> readExcel(Path filePath) throws Exception {
+        try (Workbook book = WorkbookFactory.create(filePath.toFile(), null, true)) {
+            Sheet sheet = book.getSheet(TABLE_NAME);
+            assertThat(sheet).as("シート %s", TABLE_NAME).isNotNull();
+            assertThat(sheet.getPhysicalNumberOfRows()).as("行数").isGreaterThan(3);
+            assertThat(cellValue(sheet, 0, 0)).isEqualTo(TABLE_NAME);
+
+            List<ExcelColumn> columns = new ArrayList<>();
+            String crudType = "";
+            Row historyRow = sheet.getRow(2);
+            for (int col = 1; col < historyRow.getLastCellNum(); col++) {
+                // UPDATEの見出しはOLDとNEWの2列が結合されていて、NEW側のセルは空になる
+                String header = cellValue(sheet, 1, col);
+                if (!header.isEmpty()) {
+                    crudType = header;
+                }
+                Map<String, String> data = new LinkedHashMap<>();
+                for (int row = 3; row <= sheet.getLastRowNum(); row++) {
+                    data.put(cellValue(sheet, row, 0), cellValue(sheet, row, col));
+                }
+                columns.add(new ExcelColumn(col, crudType, cellValue(sheet, 2, col), data));
+            }
+            return columns;
+        }
+    }
+
+    private static String cellValue(Sheet sheet, int row, int col) {
+        return sheet.getRow(row).getCell(col).getStringCellValue();
+    }
+
+    /** Excelの1列分(ログ1件分)のデータ */
+    private static class ExcelColumn {
+        final int index;
+        final String crudType;
+        final String historyType;
+        final Map<String, String> data;
+
+        ExcelColumn(int index, String crudType, String historyType, Map<String, String> data) {
+            this.index = index;
+            this.crudType = crudType;
+            this.historyType = historyType;
+            this.data = data;
+        }
+
+        String key() {
+            return data.get("SPS_SAMPLEPAY_SEQ");
         }
     }
 
